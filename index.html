@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:">
+<title>Tickerboard</title>
+<style>
+  :root { --u: 20px; --mono: Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace; }
+  html, body { margin: 0; height: 100%; background: #000; color: #f2f2f2; overflow: hidden; font-family: var(--mono); }
+  body.idle { cursor: none; }
+
+  /* ---- board ---- */
+  #board { position: absolute; inset: 0; box-sizing: border-box; padding: calc(var(--u) * 0.7) calc(var(--u) * 1.1); }
+  #board[hidden] { display: none; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; height: calc(var(--u) * 2.9); }
+  .date, .clock { font-weight: 700; font-size: calc(var(--u) * 1.45); line-height: 1; letter-spacing: 0.03em; white-space: nowrap; }
+  .right { text-align: right; }
+  .status { margin-top: calc(var(--u) * 0.35); font-size: calc(var(--u) * 0.55); font-weight: 700; color: #8a8a8a; white-space: nowrap; }
+  .status.warn { color: #e0a030; }
+  .colheads { display: flex; height: calc(var(--u) * 0.95); align-items: flex-end; padding-bottom: calc(var(--u) * 0.15); }
+  .colheads div { font-size: calc(var(--u) * 0.6); font-weight: 700; color: #8a8a8a; }
+  .row { display: flex; height: calc(var(--u) * 1.55); margin-bottom: calc(var(--u) * 0.24); }
+  .gap { width: var(--u); flex: none; }
+  .tile { position: relative; flex: none; width: calc(var(--u) * 0.9); height: 100%; margin-right: calc(var(--u) * 0.1); perspective: calc(var(--u) * 5); }
+  .half, .flap { position: absolute; left: 0; right: 0; height: 50%; overflow: hidden; background: #1c1c1c; }
+  .top, .ftop { top: 0; border-radius: 3px 3px 0 0; background: #202020; }
+  .bot, .fbot { bottom: 0; border-radius: 0 0 3px 3px; }
+  .flap { display: none; z-index: 2; backface-visibility: hidden; }
+  .ftop { transform-origin: 50% 100%; }
+  .fbot { transform-origin: 50% 0; }
+  .tile span { position: absolute; left: 0; right: 0; height: 200%; line-height: calc(var(--u) * 1.55);
+               text-align: center; font-weight: 700; font-size: calc(var(--u) * 1.1); color: #f4f4f4; }
+  .top span, .ftop span { top: 0; }
+  .bot span, .fbot span { top: -100%; }
+  .tile::after { content: ""; position: absolute; left: 0; right: 0; top: calc(50% - 1px); height: 2px; background: #000; z-index: 3; }
+  #message { position: absolute; left: 0; right: 0; top: 46%; text-align: center; font-weight: 700; font-size: calc(var(--u) * 1.1);
+             color: #8a8a8a; pointer-events: none; }
+  #message small { display: block; margin-top: calc(var(--u) * 0.5); font-size: calc(var(--u) * 0.6); }
+  #message:empty { display: none; }
+  #message span { background: #000; padding: 0 calc(var(--u) * 0.6); }
+
+  /* ---- setup page ---- */
+  #setup { max-width: 760px; margin: 0 auto; padding: 48px 24px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5; overflow: auto; height: 100%; box-sizing: border-box; }
+  #setup[hidden] { display: none; }
+  #setup h1 { font-size: 28px; margin: 0 0 8px; }
+  #setup p, #setup li { color: #cfcfcf; }
+  #setup code, #setup .box { font-family: var(--mono); }
+  #setup .box { background: #151515; border: 1px solid #333; border-radius: 6px; padding: 10px 12px; word-break: break-all; color: #fff; margin: 6px 0 10px; }
+  #setup button, #setup a.btn { background: #f2f2f2; color: #000; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 15px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; margin-right: 8px; }
+  #setup .note { font-size: 14px; color: #9a9a9a; }
+  #setup .warn { color: #e0a030; }
+</style>
+</head>
+<body>
+<div id="board" hidden>
+  <div class="head">
+    <div class="date" id="date"></div>
+    <div class="right"><div class="clock" id="clock"></div><div class="status" id="status"></div></div>
+  </div>
+  <div class="colheads" id="colheads"></div>
+  <div id="rows"></div>
+  <div id="message"></div>
+</div>
+
+<div id="setup" hidden>
+  <h1>Tickerboard setup</h1>
+  <p>This page shows the room board from your schedule spreadsheet. The board data on GitHub is encrypted, and this page unlocks it with a key that only lives in the board's link.</p>
+  <p id="source" class="note"></p>
+  <ol>
+    <li>Make a key (this happens in your browser; it's never sent anywhere).<br><button id="make">Make a new board key</button></li>
+    <li id="step2" hidden>Add a row to the <b>Lists</b> sheet in Tickerboard.xlsx: <b>Type</b> <code>KEY</code>, <b>Value</b>:
+      <div class="box" id="key"></div><button data-copy="key">Copy key</button></li>
+    <li id="step3" hidden>Open this link on the TV and bookmark it. Anyone with this link can see the board, so keep it to the screens that need it.
+      <div class="box" id="link"></div><button data-copy="link">Copy link</button><a class="btn" id="open" href="#">Open the board</a></li>
+  </ol>
+  <p class="note">To lock out an old link, make a new key and replace the KEY row. Want to see the look first? <a href="#demo" style="color:#fff">Open the demo board</a>.</p>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------- settings
+  const COLS = [["ROOM", 14], ["TIME", 10], ["NAME", 18], ["STATUS", 17]];
+  const query = new URLSearchParams(location.search);
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const num = (v, dflt, lo, hi) => { const n = Number(v); return v !== null && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
+  const ROWS = Math.round(num(query.get("rows"), 15, 3, 40));        // rows on screen
+  const PAGE_SECONDS = num(query.get("page"), 5, 2, 600);            // seconds per page
+  const POLL_MINUTES = num(query.get("poll"), 2, 0.05, 60);          // how often to check GitHub
+  const ISSUE = Math.round(num(query.get("issue"), 1, 1, 1e9));      // issue that holds the data
+  const REPO = query.get("repo") || inferRepo();                      // owner/name
+  const KEY = (hash.get("k") || "").trim();
+  const DEMO = hash.has("demo");
+  const FLIP_MS = 300;
+  const LINE_WIDTH = COLS.reduce((n, c) => n + c[1], 0) + COLS.length - 1;
+  const BLANK = COLS.map((c) => " ".repeat(c[1])).join("|");
+
+  function inferRepo() {
+    const host = location.hostname;
+    if (!host.endsWith(".github.io")) return "";
+    const owner = host.split(".")[0];
+    const first = location.pathname.split("/").filter(Boolean)[0];
+    return `${owner}/${first || owner + ".github.io"}`;
+  }
+
+  // ---------------------------------------------------------------- base64url
+  function b64uDecode(text) {
+    const s = text.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(s + "===".slice((s.length + 3) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  }
+  function b64uEncode(bytes) {
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  // ---------------------------------------------------------------- setup page
+  if (!KEY && !DEMO) {
+    const setup = document.getElementById("setup");
+    setup.hidden = false;
+    document.getElementById("source").textContent = REPO
+      ? `Board data is read from github.com/${REPO}, issue #${ISSUE}.`
+      : "Couldn't tell which repository this is. Add ?repo=owner/name to the address.";
+    document.getElementById("make").addEventListener("click", () => {
+      // A key starting with "-" would be read by Excel as a formula, so start with a letter or digit.
+      let key = "";
+      do { key = b64uEncode(crypto.getRandomValues(new Uint8Array(32))); } while (!/^[A-Za-z0-9]/.test(key));
+      const link = `${location.origin}${location.pathname}${location.search}#k=${key}`;
+      document.getElementById("key").textContent = key;
+      document.getElementById("link").textContent = link;
+      document.getElementById("open").href = link;
+      document.getElementById("step2").hidden = false;
+      document.getElementById("step3").hidden = false;
+    });
+    for (const btn of document.querySelectorAll("[data-copy]")) {
+      btn.addEventListener("click", async () => {
+        const text = document.getElementById(btn.dataset.copy).textContent;
+        try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; } catch { btn.textContent = "Select and copy it by hand"; }
+      });
+    }
+    return;
+  }
+
+  // ---------------------------------------------------------------- board layout
+  const boardEl = document.getElementById("board");
+  const rowsEl = document.getElementById("rows");
+  const statusEl = document.getElementById("status");
+  const messageEl = document.getElementById("message");
+  boardEl.hidden = false;
+
+  let tiles = [];                       // tiles[row] = array of tile objects (one per character slot, gaps skipped)
+  let shown = Array(ROWS).fill(BLANK);  // what each row currently shows (or is flipping to)
+
+  function fitUnit() {
+    const w = window.innerWidth, h = window.innerHeight;
+    const byWidth = (w - 2.2 * 20) / LINE_WIDTH;
+    const byHeight = (h - 1.4 * 20) / (2.9 + 0.95 + ROWS * (1.55 + 0.24));
+    const u = Math.max(6, Math.floor(Math.min(byWidth, byHeight) * 10) / 10);
+    document.documentElement.style.setProperty("--u", `${u}px`);
+  }
+
+  function makeTile(parent) {
+    const el = document.createElement("div");
+    el.className = "tile";
+    const part = (cls) => { const d = document.createElement("div"); d.className = cls; const s = document.createElement("span"); d.appendChild(s); el.appendChild(d); return [d, s]; };
+    const [, top] = part("half top");
+    const [, bot] = part("half bot");
+    const [ftop, ftopS] = part("flap ftop");
+    const [fbot, fbotS] = part("flap fbot");
+    parent.appendChild(el);
+    return { top, bot, ftop, ftopS, fbot, fbotS, ch: " ", anims: null };
+  }
+
+  function buildGrid() {
+    fitUnit();
+    const heads = document.getElementById("colheads");
+    heads.textContent = "";
+    COLS.forEach(([label, width], i) => {
+      const d = document.createElement("div");
+      d.textContent = label;
+      d.style.width = `calc(var(--u) * ${width + (i < COLS.length - 1 ? 1 : 0)})`;
+      heads.appendChild(d);
+    });
+    rowsEl.textContent = "";
+    tiles = [];
+    for (let r = 0; r < ROWS; r++) {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.setAttribute("role", "img");
+      const list = [];
+      COLS.forEach(([, width], c) => {
+        for (let k = 0; k < width; k++) list.push(makeTile(row));
+        if (c < COLS.length - 1) { const g = document.createElement("div"); g.className = "gap"; row.appendChild(g); }
+      });
+      rowsEl.appendChild(row);
+      tiles.push(list);
+      setRowStatic(r, shown[r]);
+    }
+  }
+
+  const chars = (line) => line.replace(/\|/g, "").split("");
+  const show = (ch) => (ch === " " ? "" : ch);
+
+  function setRowStatic(r, line) {
+    chars(line).forEach((ch, i) => {
+      const t = tiles[r][i];
+      if (t.anims) { t.anims.forEach((a) => a.cancel()); t.anims = null; }
+      t.ftop.style.display = t.fbot.style.display = "none";
+      t.top.textContent = t.bot.textContent = show(ch);
+      t.ch = ch;
+    });
+    rowsEl.children[r].setAttribute("aria-label", line.replace(/\|/g, "  ").trim() || "empty row");
+  }
+
+  // One flap: the top half of the old character falls, then the bottom half of the new one swings down.
+  function flip(t, to, delay) {
+    const from = t.ch;
+    if (t.anims) { t.anims.forEach((a) => a.cancel()); t.anims = null; }
+    t.top.textContent = show(to);
+    t.bot.textContent = show(from);
+    t.ftopS.textContent = show(from);
+    t.fbotS.textContent = show(to);
+    t.ftop.style.display = t.fbot.style.display = "block";
+    const half = FLIP_MS / 2;
+    const a1 = t.ftop.animate([{ transform: "rotateX(0deg)", filter: "brightness(1)" }, { transform: "rotateX(-90deg)", filter: "brightness(0.55)" }],
+      { duration: half, delay, easing: "ease-in", fill: "both" });
+    const a2 = t.fbot.animate([{ transform: "rotateX(90deg)", filter: "brightness(0.55)" }, { transform: "rotateX(0deg)", filter: "brightness(1)" }],
+      { duration: half, delay: delay + half, easing: "ease-out", fill: "both" });
+    t.anims = [a1, a2];
+    t.ch = to;
+    a2.onfinish = () => {
+      if (t.anims && t.anims[1] !== a2) return;
+      t.bot.textContent = show(to);
+      t.ftop.style.display = t.fbot.style.display = "none";
+      a1.cancel(); a2.cancel();
+      t.anims = null;
+    };
+  }
+
+  // Show new lines; flipAll = every tile turns over (page change), otherwise only changed characters.
+  function render(lines, flipAll) {
+    for (let r = 0; r < ROWS; r++) {
+      const next = lines[r] || BLANK;
+      const now = chars(shown[r]), want = chars(next);
+      let pos = 0;
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] === "|") continue;
+        const t = tiles[r][pos];
+        if (flipAll || now[pos] !== want[pos]) flip(t, want[pos], r * 60 + i * 15);
+        pos++;
+      }
+      shown[r] = next;
+      rowsEl.children[r].setAttribute("aria-label", next.replace(/\|/g, "  ").trim() || "empty row");
+    }
+  }
+
+  // ---------------------------------------------------------------- data
+  let allLines = [];
+  let page = 1;
+  let loaded = false;
+  let lastToken = "";
+  let lastCheck = null;
+  let warning = "";
+
+  const fit = (s, w) => (s + " ".repeat(w)).slice(0, w);
+  function buildLines(rows) {
+    return rows.map((r, i) => {
+      const room = i === 0 || rows[i - 1][0] !== r[0] ? r[0] : "";
+      const status = r[3] || r[4] || "";
+      return [room, r[1], r[2], status]
+        .map((v, c) => fit(String(v || "").toUpperCase().replace(/\|/g, "/"), COLS[c][1]))
+        .join("|");
+    });
+  }
+  const pageCount = () => Math.max(1, Math.ceil(allLines.length / ROWS));
+  const pageLines = (p) => Array.from({ length: ROWS }, (_, s) => allLines[(p - 1) * ROWS + s] || BLANK);
+
+  function applyData(data) {
+    document.getElementById("date").textContent = String(data.date || "").toUpperCase();
+    const next = buildLines(Array.isArray(data.rows) ? data.rows : []);
+    const first = !loaded;
+    allLines = next;
+    let flipAll = first;
+    if (page > pageCount()) { page = 1; flipAll = true; }
+    render(pageLines(page), flipAll);
+    loaded = true;
+    setMessage(allLines.length === 0 ? "NO ONE IS ON TODAY'S BOARD" : "");
+    updateStatus();
+  }
+
+  async function unlock(token) {
+    const [, iv, body] = token.split(".");
+    const key = await crypto.subtle.importKey("raw", b64uDecode(KEY), "AES-GCM", false, ["decrypt"]);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64uDecode(iv) }, key, b64uDecode(body));
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+
+  let pollTimer = null;
+  function schedulePoll(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
+
+  async function poll() {
+    let next = POLL_MINUTES * 60000;
+    try {
+      if (!REPO) throw new Error("NO REPO");
+      const res = await fetch(`https://api.github.com/repos/${REPO}/issues/${ISSUE}`, { cache: "no-cache", headers: { Accept: "application/vnd.github+json" } });
+      if (res.status === 403 || res.status === 429) {
+        const reset = Number(res.headers.get("x-ratelimit-reset"));
+        next = Number.isFinite(reset) && reset > 0 ? Math.max(60000, reset * 1000 - Date.now() + 5000) : 10 * 60000;
+        warning = "GITHUB LIMIT REACHED · WAITING";
+      } else if (!res.ok) {
+        warning = res.status === 404 ? `ISSUE #${ISSUE} NOT FOUND` : `GITHUB ERROR ${res.status} · RETRYING`;
+      } else {
+        const issue = await res.json();
+        const m = /TB1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(issue.body || "");
+        lastCheck = new Date();
+        warning = "";
+        if (!m) {
+          if (!loaded) setMessage("WAITING FOR THE FIRST SCHEDULE");
+        } else if (m[0] !== lastToken) {
+          try {
+            const data = await unlock(m[0]);
+            lastToken = m[0];
+            applyData(data);
+          } catch {
+            setMessage("THE BOARD KEY DOESN'T MATCH", "Check that the KEY row on the Lists sheet matches the key in this screen's link.");
+          }
+        }
+      }
+    } catch (e) {
+      warning = String(e && e.message) === "NO REPO" ? "ADD ?repo=owner/name TO THE ADDRESS" : "CAN'T REACH GITHUB · RETRYING";
+      next = Math.min(next, 60000);
+    }
+    updateStatus();
+    schedulePoll(next);
+  }
+
+  // ---------------------------------------------------------------- header, paging, housekeeping
+  const timeText = (d) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toUpperCase();
+  function updateStatus() {
+    const parts = [];
+    if (warning) parts.push(warning);
+    else if (lastCheck) parts.push(`CHECKED ${timeText(lastCheck)}`);
+    if (pageCount() > 1) parts.push(`PAGE ${page} OF ${pageCount()}`);
+    statusEl.textContent = parts.join("   ");
+    statusEl.classList.toggle("warn", !!warning);
+  }
+  function setMessage(main, detail) {
+    messageEl.textContent = "";
+    if (!main) return;
+    const s = document.createElement("span");
+    s.textContent = main;
+    messageEl.appendChild(s);
+    if (detail) { const sm = document.createElement("small"); sm.textContent = detail; messageEl.appendChild(sm); }
+  }
+  function tickClock() { document.getElementById("clock").textContent = timeText(new Date()); }
+
+  setInterval(() => {
+    if (pageCount() > 1) {
+      page = page % pageCount() + 1;
+      render(pageLines(page), true);
+      updateStatus();
+    }
+  }, PAGE_SECONDS * 1000);
+  setInterval(tickClock, 5000);
+
+  window.addEventListener("hashchange", () => location.reload()); // a new key in the link takes effect right away
+  let resizeTimer = null;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(buildGrid, 200); });
+
+  // Keep the screen awake, hide the cursor, reload once a day at 4 AM to stay fresh.
+  async function keepAwake() { try { if ("wakeLock" in navigator && document.visibilityState === "visible") await navigator.wakeLock.request("screen"); } catch { /* not supported */ } }
+  document.addEventListener("visibilitychange", keepAwake);
+  let idleTimer = null;
+  document.addEventListener("mousemove", () => { document.body.classList.remove("idle"); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add("idle"), 3000); });
+  const reloadAt = new Date(); reloadAt.setHours(4, 0, 0, 0); if (reloadAt <= new Date()) reloadAt.setDate(reloadAt.getDate() + 1);
+  setTimeout(() => location.reload(), reloadAt - new Date());
+  document.getElementById("clock").addEventListener("click", () => { if (!DEMO) schedulePoll(0); });
+
+  buildGrid();
+  tickClock();
+  keepAwake();
+  document.body.classList.add("idle");
+
+  if (DEMO) {
+    const demo = [
+      ["GRAND", "9AM-6PM", "ALEX RIVERA", "SUPERVISED", ""], ["GRAND", "9AM-6PM", "SAM CHEN", "SUPERVISED", ""],
+      ["GRAND", "9AM-6PM", "JORDAN PATEL", "SUPERVISED", ""], ["GORDON THEATRE", "", "", "", "PIC USE"],
+      ["STUDIO A", "9AM-6PM", "TAYLOR BROOKS", "UNSUPERVISED", ""], ["STUDIO A", "9AM-6PM", "CASEY", "UNSUPERVISED", ""],
+      ["STUDIO B", "10AM-7PM", "MORGAN LEE", "LIKELY SUPERVISED", ""], ["STUDIO C", "", "RILEY QUINN", "", ""],
+      ["STUDIO D", "", "AVERY STONE", "", ""], ["STUDIO E", "", "", "", "OPEN"], ["SUITE 1025", "", "DREW", "", ""],
+      ["SUITE 1026", "9AM-6PM", "PAT KELLY", "", ""], ["SUITE 1027", "9AM-6PM", "JAMIE FOX", "", ""],
+      ["SUITE 1028", "9AM-6PM", "CHRIS MOORE", "", ""], ["SUITE 1048", "", "ROBIN", "", ""], ["SUITE 1048", "", "LEE", "", ""],
+      ["STUDIO 8", "", "", "", "OPEN"], ["WFH", "9AM-6PM", "DANA WHITE", "", ""], ["WFH", "9AM-6PM", "ELLIS GRAY", "", ""],
+      ["OOO", "", "KIM PARK", "", ""],
+    ];
+    lastCheck = new Date();
+    setTimeout(() => applyData({ date: new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }), rows: demo }), 400);
+  } else {
+    setMessage("CONNECTING");
+    poll();
+  }
+})();
+</script>
+</body>
+</html>
